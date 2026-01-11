@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Self-Sorting Garbage Bin</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js"></script>
+
+  <style>
+    body { font-family: Arial; padding: 16px; }
+    select, button { margin: 6px; padding: 6px; }
+    video { border: 1px solid #ccc; margin-top: 10px; }
+  </style>
+</head>
+<body>
+
+<h2>Self-Sorting Garbage Bin</h2>
+
+<label>Select Camera:</label>
+<select id="cameraSelect"></select>
+<br><br>
+
+<button onclick="connectArduino()">Connect Arduino</button>
+<button onclick="startAI()">Start AI</button>
+
+<p id="status">Waiting...</p>
+<p id="prediction"></p>
+
+<video id="video" width="320" height="240" autoplay muted playsinline></video>
+
+<script>
+let model, port, writer;
+const video = document.getElementById("video");
+const cameraSelect = document.getElementById("cameraSelect");
+const statusEl = document.getElementById("status");
+const predictionEl = document.getElementById("prediction");
+
+let recentPredictions = [];
+const averagingTime = 1000; // 1 second averaging window
+let readyForNext = true;
+let waitingForItem = true; // start waiting for a new item
+
+// Load cameras
+async function loadCameras() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const cams = devices.filter(d => d.kind === "videoinput");
+  cameraSelect.innerHTML = "";
+  cams.forEach((cam, i) => {
+    const opt = document.createElement("option");
+    opt.value = cam.deviceId;
+    opt.text = cam.label || "Camera " + (i+1);
+    cameraSelect.appendChild(opt);
+  });
+}
+loadCameras();
+
+// Connect Arduino
+async function connectArduino(){
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    statusEl.innerText = "Arduino connected";
+  } catch(e){
+    alert("Arduino connection failed: " + e);
+  }
+}
+
+// Start AI
+async function startAI(){
+  try {
+    statusEl.innerText = "Loading model...";
+    const URL = "./model/";
+    model = await tmImage.load(URL + "model.json", URL + "metadata.json");
+    statusEl.innerText = "Model loaded";
+
+    let constraints = { video: true };
+    if(cameraSelect.value){
+      constraints = { video: { deviceId: { exact: cameraSelect.value } } };
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject = stream;
+    await video.play();
+    statusEl.innerText = "AI running";
+
+    loop();
+  } catch(err){
+    console.error(err);
+    alert("Error starting AI: " + err.message);
+  }
+}
+
+// Main loop
+async function loop(){
+  if(!model || !writer) return;
+
+  const prediction = await model.predict(video);
+
+  const nothingProb = prediction.find(p => p.className.toLowerCase() === "nothing")?.probability || 0;
+  const recyclingProb = prediction
+      .filter(p => ["plastic","paper","can"].includes(p.className.toLowerCase()))
+      .reduce((sum,p) => sum + p.probability, 0);
+  const trashProb = prediction.find(p => p.className.toLowerCase() === "trash")?.probability || 0;
+
+  predictionEl.innerText = `Nothing: ${(nothingProb*100).toFixed(1)}% | Recycling: ${(recyclingProb*100).toFixed(1)}% | Trash: ${(trashProb*100).toFixed(1)}%`;
+
+  // WAIT for new item (Nothing > 90%)
+  if(waitingForItem){
+    if(nothingProb < 0.9){ // item placed
+      waitingForItem = false;
+      recentPredictions = [];
+      readyForNext = true;
+    }
+  } else if(readyForNext){
+    // Collect predictions for averaging
+    recentPredictions.push({trash: trashProb, recycle: recyclingProb, time: Date.now()});
+    const now = Date.now();
+    recentPredictions = recentPredictions.filter(p => now - p.time <= averagingTime);
+
+    const avgRecycle = recentPredictions.reduce((sum,p)=>sum+p.recycle,0)/recentPredictions.length;
+    const avgTrash = recentPredictions.reduce((sum,p)=>sum+p.trash,0)/recentPredictions.length;
+
+    // After averaging window, decide where to dump
+    if(recentPredictions.length > 0 && now - recentPredictions[0].time >= averagingTime){
+      let signal = 1; // default Trash
+      if(avgRecycle > 0.6){
+        signal = 2; // Recycling
+      } else {
+        signal = 1; // Trash
+      }
+
+      sendToArduino(signal);
+
+      // Wait for servo to finish before resetting
+      readyForNext = false;
+      setTimeout(()=>{
+        waitingForItem = true;  // ready to detect next item after servo returns
+        recentPredictions = [];
+      }, 2500); // 1s dump + 1s return + buffer
+    }
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// Send signal to Arduino
+async function sendToArduino(msg){
+  if(!writer) return;
+  await writer.write(new TextEncoder().encode(msg + "\n"));
+}
+</script>
+
+</body>
+</html>
