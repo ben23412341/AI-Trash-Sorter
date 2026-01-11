@@ -1,0 +1,38 @@
+#include <Servo.h>
+
+Servo myServo;
+int servoPin = 9;
+
+void setup() {
+  Serial.begin(115200);
+  myServo.attach(servoPin);
+  myServo.write(90); // start in middle
+  Serial.println("Servo ready");
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    int val = Serial.parseInt(); // 1 = Trash, 2 = Recycling
+
+    if(val == 1){ // Trash
+      Serial.println("Dumping Trash...");
+      myServo.write(0);     // move to Trash
+      delay(1000);          // wait to dump
+      myServo.write(90);    // return home
+      delay(1000);          // wait at home
+      Serial.println("Ready");
+    } 
+    else if(val == 2){ // Recycling
+      Serial.println("Dumping Recycling...");
+      myServo.write(180);   // move to Recycling
+      delay(1000);          // wait to dump
+      myServo.write(90);    // return home
+      delay(1000);          // wait at home
+      Serial.println("Ready");
+    }
+    else if(val == 0){ // nothing
+      myServo.write(90);     // stay home
+      Serial.println("Nothing to dump");
+    }
+  }
+}
